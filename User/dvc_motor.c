@@ -328,11 +328,23 @@ float Get_Now_Omega(Struct_Motor_Manage_Obj *obj)
     return obj->Now_Omega;
 }
 
+/**
+ * @brief 获取电机反馈的原始电流值
+ *
+ * @param obj 有效的电机管理对象
+ * @return float 原始电流反馈量，尚未换算为 N·m
+ */
 float Get_Now_Torque(Struct_Motor_Manage_Obj *obj)
 {
     return obj->Now_Torque;
 }
 
+/**
+ * @brief 获取电机当前温度
+ *
+ * @param obj 有效的电机管理对象
+ * @return uint8_t 温度，单位摄氏度
+ */
 uint8_t Get_Now_Temperature(Struct_Motor_Manage_Obj *obj)
 {
     return obj->Now_Temperature;

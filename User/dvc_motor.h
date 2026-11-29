@@ -208,6 +208,7 @@ typedef struct
  *
  * 12 个字段可以分别作为 12 条 FLOAT 通道。
  * 从同一个控制周期采集，再交给串口任务发送。
+ * 也可结合 PID_Controller.pid_state 中的诊断量进行绘图。
  */
 typedef struct
 {
@@ -232,73 +233,251 @@ typedef struct
 
 //-----------函数声明-----------------------
 
-/* 初始化成功会清空整个电机对象；先初始化电机，再调用 PID_Init 配置各环。
- * 初始化/绑定在启动周期任务前完成，绑定后不要改变型号、编号或总线。
+/**
+ * @brief 初始化 GM6020 电机对象。
+ *
+ * 初始化成功后对象的其他字段会清零。应在启动周期任务前完成初始化，
+ * 然后调用 PID_Init 配置各控制环。
+ *
+ * @param obj 电机管理对象
+ * @param hcan 电机所在的 FDCAN 句柄
+ * @param Motor_ID 电机编号，从 1 开始
+ * @param Control_Method 初始控制方式
+ * @param Encoder_Offset 编码器零点偏移，可为负
+ * @param Omega_Max 开环速度控制时的最大速度，必须大于 0
+ * @return true 初始化成功；false 参数、编号或配置无效
  */
 bool GM6020_Init(Struct_Motor_Manage_Obj *obj, FDCAN_HandleTypeDef *hcan,
                  uint32_t Motor_ID, Enum_Control_Method Control_Method,
                  int32_t Encoder_Offset, float Omega_Max);
+
+/**
+ * @brief 初始化 C610/M2006 或 C620/M3508 电机对象。
+ *
+ * 初始化成功后对象的其他字段会清零。应在启动周期任务前完成初始化，
+ * 然后调用 PID_Init 配置各控制环。
+ *
+ * @param obj 电机管理对象
+ * @param hcan 电机所在的 FDCAN 句柄
+ * @param Motor_ID 电机编号，从 1 开始
+ * @param Motor_Type 电机类型，只支持 C610_M2006 或 C620_M3508
+ * @param Control_Method 初始控制方式
+ * @param Gearbox_Rate 减速比，必须大于 0
+ * @param Torque_Max 开环扭矩控制时的最大扭矩，必须大于 0
+ * @return true 初始化成功；false 参数、编号或配置无效
+ */
 bool Motor_C6X0_Init(Struct_Motor_Manage_Obj *obj, FDCAN_HandleTypeDef *hcan,
                      uint32_t Motor_ID, Enum_Motor_Type Motor_Type,
                      Enum_Control_Method Control_Method,
                      float Gearbox_Rate, float Torque_Max);
 
-/* 调用方按总线及反馈 ID 分发；反馈与控制读写必须由应用层串行化。
- * 相邻有效反馈之间的转子位移须小于半圈，否则无法正确累计整圈。
+/**
+ * @brief 解析并更新一台电机的反馈数据。
+ *
+ * 调用方应按总线和反馈 CAN ID 分发数据，并由应用层串行化反馈与控制读写。
+ * 相邻有效反馈之间的转子位移必须小于半圈，才能正确累计多圈位置。
+ *
+ * @param obj 电机管理对象
+ * @param Rx_Data 接收帧数据，至少包含 MOTOR_CAN_DATA_BYTES 字节
+ * @param length 接收帧长度，必须等于 MOTOR_CAN_DATA_BYTES
+ * @param rx_time_ms 接收时刻，单位毫秒，与状态检查使用相同的时基
+ * @return true 反馈解析成功；false 参数、配置或反馈数据无效
  */
 bool Motor_CAN_RxCpltCallback(Struct_Motor_Manage_Obj *obj,
                               const uint8_t *Rx_Data, uint8_t length,
                               uint32_t rx_time_ms);
 
-/* 周期顺序：更新在线状态 → 设置目标 → 控制计算 → 整组发送。
- * now_ms 与接收时间使用相同时基；dt_s 单位秒。
- * Command_Valid 没有命令超时功能，上层负责调度和命令看门狗。
+/**
+ * @brief 更新电机在线状态。
+ *
+ * 电机离线时会清零输出和命令有效标志，并复位 PID 历史。
+ *
+ * @param obj 电机管理对象
+ * @param now_ms 当前时间，单位毫秒，须与反馈接收时间使用相同时基
+ * @param timeout_ms 允许反馈保持在线的最长间隔，单位毫秒
  */
 void TIM_Status_PeriodElapsedCallback(Struct_Motor_Manage_Obj *obj,
                                       uint32_t now_ms, uint32_t timeout_ms);
+
+/**
+ * @brief 执行单台电机的控制计算。
+ *
+ * 调用周期顺序应为更新在线状态、设置目标、执行控制计算、整组发送。
+ * Command_Valid 不包含命令超时机制，上层负责调度和命令看门狗。
+ *
+ * @param obj 电机管理对象
+ * @param enabled 是否允许执行控制计算
+ * @param dt_s 控制周期，单位秒，必须大于 0
+ * @return PID_Status 控制计算状态
+ */
 PID_Status TIM_PID_PeriodElapsedCallback(Struct_Motor_Manage_Obj *obj,
                                          bool enabled, float dt_s);
 
-/* 一条总线的同一个命令 ID 只建立一个组，避免不同组互相覆盖命令。
- * Init 清空绑定；Bind 保存指针，对象必须长期有效。
- * 组限幅低于 PID 输出范围时，应同步调整 PID 配置，避免后级饱和积分。
+/**
+ * @brief 初始化一组电机的 CAN 命令发送配置。
+ *
+ * 同一总线上的同一个命令 ID 只应建立一个发送组。仅在初始化成功后
+ * 写入 group；成功初始化会清空组内的电机绑定。
+ *
+ * @param group 发送组对象
+ * @param hcan 发送所用的 FDCAN 句柄
+ * @param type 组内电机类型
+ * @param command_id 发送报文 ID，须为该型号支持的命令 ID
+ * @param command_limit 本组每台电机的命令幅值上限，不得为负或超过协议上限
+ * @return true 初始化成功；false 参数或配置无效
  */
 bool Motor_TxGroup_Init(Struct_Motor_Tx_Group *group, FDCAN_HandleTypeDef *hcan,
                         Enum_Motor_Type type, uint16_t command_id,
                         int16_t command_limit);
+
+/**
+ * @brief 将电机绑定到发送组中与其编号对应的槽位。
+ *
+ * 绑定会保存 motor 指针，因此对象必须在组使用期间保持有效且地址不变。
+ * 若目标槽位已绑定到另一台电机，则绑定失败。
+ *
+ * @param group 已初始化的发送组
+ * @param motor 已初始化且与发送组总线、类型和命令 ID 匹配的电机对象
+ * @return true 绑定成功；false 参数不匹配或槽位冲突
+ */
 bool Motor_TxGroup_Bind(Struct_Motor_Tx_Group *group,
                         Struct_Motor_Manage_Obj *motor);
-/* enabled=false 发送零帧；HAL_OK 仅代表入队。调用方必须处理错误返回。 */
+
+/**
+ * @brief 汇总发送组内的电机命令并提交一帧 CAN 报文。
+ *
+ * enabled 为 false 时发送全零帧。HAL_OK 仅表示报文已交给 HAL 入队，
+ * 调用方仍须处理错误返回。
+ *
+ * @param group 已初始化且完成电机绑定的发送组
+ * @param enabled 是否发送有效电机命令
+ * @return HAL_StatusTypeDef HAL 发送结果；组配置或绑定无效时返回 HAL_ERROR
+ */
 HAL_StatusTypeDef Motor_TxGroup_Send(const Struct_Motor_Tx_Group *group,
                                      bool enabled);
 
-/* 读取接口要求 obj 指向有效对象；角度 rad，角速度 rad/s。
- * Now_Torque 为电流反馈原始量，尚未换算为 N·m。
- * Get_Output 是计算值，最终发送还会经过组限幅。
+/**
+ * @brief 获取当前配置的最大输出命令幅值。
+ * @param obj 有效的电机管理对象
+ * @return uint16_t 当前最大输出命令幅值
  */
 uint16_t Get_Output_Max(Struct_Motor_Manage_Obj *obj);
+
+/**
+ * @brief 获取电机当前在线状态。
+ * @param obj 有效的电机管理对象
+ * @return Enum_CAN_Motor_Status 当前状态
+ */
 Enum_CAN_Motor_Status Get_CAN_Motor_Status(Struct_Motor_Manage_Obj *obj);
+
+/**
+ * @brief 获取电机当前输出轴角度。
+ * @param obj 有效的电机管理对象
+ * @return float 当前角度，单位 rad
+ */
 float Get_Now_Angle(Struct_Motor_Manage_Obj *obj);
+
+/**
+ * @brief 获取电机当前输出轴角速度。
+ * @param obj 有效的电机管理对象
+ * @return float 当前角速度，单位 rad/s
+ */
 float Get_Now_Omega(Struct_Motor_Manage_Obj *obj);
+
+/**
+ * @brief 获取电机反馈的原始电流值。
+ * @param obj 有效的电机管理对象
+ * @return float 原始电流反馈量，尚未换算为 N·m
+ */
 float Get_Now_Torque(Struct_Motor_Manage_Obj *obj);
+
+/**
+ * @brief 获取电机当前温度。
+ * @param obj 有效的电机管理对象
+ * @return uint8_t 温度，单位摄氏度
+ */
 uint8_t Get_Now_Temperature(Struct_Motor_Manage_Obj *obj);
+
+/**
+ * @brief 获取电机当前控制方式。
+ * @param obj 有效的电机管理对象
+ * @return Enum_Control_Method 当前控制方式
+ */
 Enum_Control_Method Get_Control_Method(Struct_Motor_Manage_Obj *obj);
+
+/**
+ * @brief 获取目标输出轴角度。
+ * @param obj 有效的电机管理对象
+ * @return float 目标角度，单位 rad
+ */
 float Get_Target_Angle(Struct_Motor_Manage_Obj *obj);
+
+/**
+ * @brief 获取目标输出轴角速度。
+ * @param obj 有效的电机管理对象
+ * @return float 目标角速度，单位 rad/s
+ */
 float Get_Target_Omega(Struct_Motor_Manage_Obj *obj);
+
+/**
+ * @brief 获取目标扭矩。
+ * @param obj 有效的电机管理对象
+ * @return float 目标扭矩
+ */
 float Get_Target_Torque(Struct_Motor_Manage_Obj *obj);
+
+/**
+ * @brief 获取最近一次计算出的电机输出命令。
+ *
+ * 返回值尚未经过发送组的命令限幅。
+ *
+ * @param obj 有效的电机管理对象
+ * @return float 输出命令
+ */
 float Get_Output(Struct_Motor_Manage_Obj *obj);
 
-/* 模式改变时清零命令并复位 PID 历史，保留目标和 PID 配置。 */
+/**
+ * @brief 设置电机控制方式。
+ *
+ * 控制方式发生变化时清零输出和命令有效标志，并复位 PID 历史；
+ * 保留目标值和 PID 配置。
+ *
+ * @param obj 电机管理对象
+ * @param Control_Method 新的控制方式
+ */
 void Set_Control_Method(Struct_Motor_Manage_Obj *obj,
                          Enum_Control_Method Control_Method);
-void Set_Target_Angle(Struct_Motor_Manage_Obj *obj, float Target_Angle);
-void Set_Target_Omega(Struct_Motor_Manage_Obj *obj, float Target_Omega);
-void Set_Target_Torque(Struct_Motor_Manage_Obj *obj, float Target_Torque);
-/* 直接输出会被后续 PID 计算覆盖；仍受在线状态和发送组使能约束。 */
-void Set_Out(Struct_Motor_Manage_Obj *obj, float Output);
 
-/* Output() 为 .c 私有的组帧函数，不对外声明。
- * 绘图可继续使用 Motor_DebugSnapshot，以及 PID_Controller.pid_state 的诊断量。
+/**
+ * @brief 设置目标输出轴角度。
+ * @param obj 电机管理对象
+ * @param Target_Angle 目标角度，单位 rad
  */
+void Set_Target_Angle(Struct_Motor_Manage_Obj *obj, float Target_Angle);
+
+/**
+ * @brief 设置目标输出轴角速度。
+ * @param obj 电机管理对象
+ * @param Target_Omega 目标角速度，单位 rad/s
+ */
+void Set_Target_Omega(Struct_Motor_Manage_Obj *obj, float Target_Omega);
+
+/**
+ * @brief 设置目标扭矩。
+ * @param obj 电机管理对象
+ * @param Target_Torque 目标扭矩
+ */
+void Set_Target_Torque(Struct_Motor_Manage_Obj *obj, float Target_Torque);
+
+/**
+ * @brief 直接设置电机输出命令。
+ *
+ * 命令会被后续 PID 计算覆盖；只有电机在线且已收到有效反馈时才会标记为有效，
+ * 最终发送仍受发送组使能和命令限幅约束。
+ *
+ * @param obj 电机管理对象
+ * @param Output 输出命令
+ */
+void Set_Out(Struct_Motor_Manage_Obj *obj, float Output);
 
 #endif // DVC_MOTOR_H

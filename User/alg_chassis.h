@@ -6,59 +6,56 @@
 #include <stdbool.h>
 #include <math.h>
 //---------------参数配置区--------------
-/*
-    单位统一：
-    长度：m
-    平移速度：m/s
-    角速度：rad/s
-    角度：rad
-*/
-// 轮心间距 m
+/** @brief 本模块统一使用 SI 单位：m、m/s、rad/s 和 rad。 */
+
+/** @brief 轮心正方形布局的边长，单位 m。 */
 #define CHASSIS_WHEEL_CENTER_SIDE_M 0.205f
 
-// 轮子半径 m
+/** @brief 轮子半径，单位 m。 */
 #define CHASSIS_WHEEL_RADIUS_M 0.075f
 
-// 底盘最大平移速度 m/s
+/** @brief 底盘最大平移速度，单位 m/s。 */
 #define CHASSIS_MAX_LINEAR_SPEED_MPS 0.3f
 
-// 底盘最大旋转角速度 rad/s
+/** @brief 底盘最大旋转角速度，单位 rad/s。 */
 #define CHASSIS_MAX_YAW_RATE_RADPS 1.0f
 
-// 小陀螺默认旋转角速度
+/** @brief 小陀螺模式默认旋转角速度，单位 rad/s。 */
 #define CHASSIS_SPIN_DEFAULT_RADPS 0.5f
 
-// 最大轮子输出轴角速度
+/** @brief 单个轮子的最大输出轴角速度，单位 rad/s。 */
 #define CHASSIS_MAX_WHEEL_SPEED_RADPS 30.0f
 
-// 底盘运动指令超时，单位ms
+/** @brief 底盘运动指令超时时间，单位 ms。 */
 #define CHASSIS_COMMAND_TIMEOUT_MS 100U
 
-// 各轮电机方向修正
-/*
-    代码约定的轮子理论正方向是：
-        左前 FL	后左
-        右前 FR	前左
-        左后 RL	后右
-        右后 RR	前右
-    +1：电机正速度与本文定义的轮子理论正方向一致。
-    -1：相反。
-    必须逐轮低速测试，不能默认四个都相同。
+/**
+ * @brief 左前轮电机方向修正系数，只能为 +1 或 -1。
+ *
+ * +1 表示电机正转与轮子的理论正驱动方向一致，-1 表示相反。
+ * 轮子理论正方向依次为：FL 后左、FR 前左、RL 后右、RR 前右。
+ * 必须逐轮低速测试确认，不能默认四个方向相同。
  */
 #define CHASSIS_FL_MOTOR_SIGN (+1)
+/** @brief 右前轮电机方向修正系数。 */
 #define CHASSIS_FR_MOTOR_SIGN (+1)
+/** @brief 左后轮电机方向修正系数。 */
 #define CHASSIS_RL_MOTOR_SIGN (+1)
+/** @brief 右后轮电机方向修正系数。 */
 #define CHASSIS_RR_MOTOR_SIGN (+1)
 
-// 各轮对应的C620电调编号
+/** @brief 左前轮对应的 C620 电调编号。 */
 #define CHASSIS_FL_MOTOR_ID 1U
+/** @brief 右前轮对应的 C620 电调编号。 */
 #define CHASSIS_FR_MOTOR_ID 2U
+/** @brief 左后轮对应的 C620 电调编号。 */
 #define CHASSIS_RL_MOTOR_ID 3U
+/** @brief 右后轮对应的 C620 电调编号。 */
 #define CHASSIS_RR_MOTOR_ID 4U
 
 //------------数组和宏定义---------------------
 
-// 底盘轮子数量
+/** @brief 底盘轮子数量。 */
 #define CHASSIS_WHEEL_COUNT 4U
 
 /**
@@ -68,10 +65,14 @@
  */
 typedef enum
 {
-    CHASSIS_WHEEL_FL = 0, // 左前轮
-    CHASSIS_WHEEL_FR,     // 右前轮
-    CHASSIS_WHEEL_RL,     // 左后轮
-    CHASSIS_WHEEL_RR      // 右后轮
+    /** 左前轮。 */
+    CHASSIS_WHEEL_FL = 0,
+    /** 右前轮。 */
+    CHASSIS_WHEEL_FR,
+    /** 左后轮。 */
+    CHASSIS_WHEEL_RL,
+    /** 右后轮。 */
+    CHASSIS_WHEEL_RR
 
 } Chassis_Wheel_Index;
 
@@ -80,9 +81,12 @@ typedef enum
  */
 typedef enum
 {
-    CHASSIS_MODE_STOP = 0, // 停止，轮速目标清零
-    CHASSIS_MODE_NORMAL,   // 普通的平移模式，使用指令中的平移和旋转速度
-    CHASSIS_MODE_SPIN      // 小陀螺模式，使用指令平移速度，并叠加指定小陀螺角速度
+    /** 停止模式，轮速目标清零。 */
+    CHASSIS_MODE_STOP = 0,
+    /** 普通模式，使用指令中的平移速度和旋转速度。 */
+    CHASSIS_MODE_NORMAL,
+    /** 小陀螺模式，使用指令平移速度并叠加指定旋转角速度。 */
+    CHASSIS_MODE_SPIN
 
 } Chassis_Mode;
 
@@ -91,17 +95,13 @@ typedef enum
  */
 typedef enum
 {
-    // 根据底盘自身坐标系
-    /*
-        vx：沿当前车头方向。
-        vy：沿当前车左方向。
-    */
+    /**
+     * 以底盘自身坐标系定义平移速度：vx 沿车头方向，vy 沿车体左侧方向。
+     */
     CHASSIS_FRAME_BODY = 0,
 
-    // 根据外部参考坐标系
-    /*
-        可以是云台坐标系，也可以是固定场地坐标系
-        调用方必须提供该参考系相对底盘的角度，总之就是需要IMU或者云台的反馈
+    /**
+     * 以外部参考坐标系定义平移速度；调用方须提供参考系相对底盘的角度。
      */
     CHASSIS_FRAME_REFERENCE
 
@@ -112,11 +112,17 @@ typedef enum
  */
 typedef enum
 {
+    /** 操作成功。 */
     CHASSIS_STATUS_OK = 0,
-    CHASSIS_STATUS_INVALID_ARGUMENT, // 传给底盘函数的参数不合法
+    /** 函数参数无效。 */
+    CHASSIS_STATUS_INVALID_ARGUMENT,
+    /** 底盘配置无效。 */
     CHASSIS_STATUS_INVALID_CONFIG,
+    /** 底盘尚未成功初始化。 */
     CHASSIS_STATUS_NOT_INITIALIZED,
+    /** 运动指令缺失或已超时。 */
     CHASSIS_STATUS_COMMAND_TIMEOUT,
+    /** 计算结果包含非有限数值。 */
     CHASSIS_STATUS_NUM_ERROR
 
 } Chassis_Status;
@@ -130,12 +136,17 @@ typedef enum
  */
 typedef struct
 {
-    float x_m; // 轮心相对底盘中心的前后位置，单位m
-    float y_m; // 轮心相对底盘中心的左右位置，单位m
+    /** 轮心相对底盘中心的前后位置，单位 m。 */
+    float x_m;
+    /** 轮心相对底盘中心的左右位置，单位 m。 */
+    float y_m;
 
-    float tx;         // 轮子正驱动方向在X轴上的分量
-    float ty;         // 轮子正驱动方向在Y轴上的分量
-    float motor_sign; // 电机实际正转与理论正驱动方向的对应关系：+1 或 -1
+    /** 轮子理论正驱动方向在底盘 X 轴上的分量。 */
+    float tx;
+    /** 轮子理论正驱动方向在底盘 Y 轴上的分量。 */
+    float ty;
+    /** 电机实际正转与轮子理论正驱动方向的对应关系，只能为 +1 或 -1。 */
+    float motor_sign;
 
 } Chassis_Wheel_Geometry;
 
@@ -144,9 +155,12 @@ typedef struct
  */
 typedef struct
 {
-    float vx_mps;   // X 方向平移速度，m/s
-    float vy_mps;   // Y 方向平移速度，m/s
-    float wz_radps; // 逆时针旋转角速度，rad/s
+    /** 底盘 X 方向平移速度，单位 m/s。 */
+    float vx_mps;
+    /** 底盘 Y 方向平移速度，单位 m/s。 */
+    float vy_mps;
+    /** 逆时针为正的旋转角速度，单位 rad/s。 */
+    float wz_radps;
 
 } Chassis_Velocity;
 
@@ -155,12 +169,17 @@ typedef struct
  */
 typedef struct
 {
-    Chassis_Velocity velocity; // 底盘速度
+    /** 指令速度；参考系由 frame 指定。 */
+    Chassis_Velocity velocity;
 
-    Chassis_Frame frame; // 底盘参考的坐标系
+    /** 平移速度所使用的坐标系。 */
+    Chassis_Frame frame;
 
-    float reference_yaw_rad; // 参考坐标系的前方相对底盘车头偏转了多少角度，CHASSIS_FRAME_BODY模式下为0.0f
-    // 从车头方向逆时针转向参考方向为正
+    /**
+     * 参考坐标系前方相对底盘车头的偏转角，单位 rad。
+     * 从车头方向逆时针转向参考方向为正；BODY 坐标系下应为 0。
+     */
+    float reference_yaw_rad;
 } Chassis_Command;
 
 /**
@@ -175,30 +194,40 @@ typedef struct
  */
 typedef struct
 {
-    bool init;         // 用来记录底盘对象是否已经初始化成功
-    bool has_command;  // 是否保存有一条尚未超时的运动指令
-    bool output_valid; // 当前轮速目标是否允许交给电机执行
+    /** 底盘对象是否已成功初始化。 */
+    bool init;
+    /** 是否保存有一条尚未超时的运动指令。 */
+    bool has_command;
+    /** 当前轮速目标是否有效、可交给电机执行。 */
+    bool output_valid;
 
+    /** 当前运行模式。 */
     Chassis_Mode mode;
+    /** 最近一次成功提交的运动指令。 */
     Chassis_Command command;
 
-    uint32_t last_command_ms; // 最近一次收到运动指令的时刻
+    /** 最近一次成功提交运动指令的时刻，单位 ms。 */
+    uint32_t last_command_ms;
 
-    float spin_rate_radps; // 小陀螺旋转速度
+    /** 小陀螺模式使用的旋转角速度，单位 rad/s。 */
+    float spin_rate_radps;
 
-    Chassis_Velocity requested_body; // 经过坐标变换和底盘速度限制后的请求速度
-    Chassis_Velocity limited_body;   // 经过四轮统一限速后的理论可执行速度
+    /** 转换到车体坐标系并经过底盘速度限制后的请求速度。 */
+    Chassis_Velocity requested_body;
+    /** 经过四轮统一限速后的理论可执行速度。 */
+    Chassis_Velocity limited_body;
 
+    /** 四轮目标输出轴角速度，单位 rad/s，顺序为 FL、FR、RL、RR。 */
     float wheel_target_radps[CHASSIS_WHEEL_COUNT];
 
-    // 四轮限速比例，范围 0～1
-    /*
-        1：没有触发轮速限制。
-        小于 1：四轮目标按同一比例缩小。
-    */
+    /**
+     * 四轮统一限速比例，范围 0～1。
+     * 1 表示未触发轮速限制；小于 1 表示四轮目标按相同比例缩小。
+     */
     float wheel_scale;
 
-    Chassis_Status last_status; // 最近一次操作结果
+    /** 最近一次操作的结果状态。 */
+    Chassis_Status last_status;
 } Chassis_Controller;
 
 //-----------公共函数声明----------------
